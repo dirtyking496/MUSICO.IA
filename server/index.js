@@ -14,6 +14,7 @@ app.use(express.static(path.join(__dirname, "..", "public")));
 const jobs = new Map();
 const MAX_DURATION_SECONDS = 600;
 const MODEL_ID = process.env.ELEVENLABS_MUSIC_MODEL || "music_v2_5";
+let active = false;
 
 function buildPrompt(job) {
   const voice = {
