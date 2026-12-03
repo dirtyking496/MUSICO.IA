@@ -91,11 +91,24 @@ async function generateWithElevenLabs(job) {
   job.updatedAt = new Date().toISOString();
 }
 
+const useHF=()=>Boolean(process.env.HF_TOKEN);
+async function generateWithHF(job) {
+  job.status="generating"; job.progress=12; job.currentStep="Génération YuE en cours"; job.melody="active"; job.vocals="active";
+  if(!job.lyrics.trim() || job.voice==="instrumental") throw new Error("YuE nécessite des paroles chantées.");
+  const {InferenceClient}=await import("@huggingface/inference");
+  const client=new InferenceClient(process.env.HF_TOKEN);
+  const audio=await client.textToSpeech({model:"m-a-p/YuE-s1-7B-anneal-en-cot",provider:"fal-ai",inputs:job.lyrics,parameters:{genres:job.style+" "+job.description+" "+job.voice+" vocals"}});
+  const bytes=Buffer.from(await audio.arrayBuffer());
+  if(bytes.length<2048) throw new Error("Fichier audio invalide.");
+  const ext=bytes.subarray(0,4).toString()==="RIFF"?".wav":".mp3";
+  const filename=job.id+ext; await fs.promises.writeFile(path.join(OUTPUT_DIR,filename),bytes);
+  Object.assign(job,{status:"completed",progress:100,currentStep:"Chanson prête",melody:"completed",vocals:"completed",mastering:"completed",audioUrl:"/generated/"+filename,audioBytes:bytes.length,updatedAt:new Date().toISOString()});
+}
 app.get("/api/config", (_req, res) => {
   res.json({
-    provider: "ElevenLabs Music",
-    configured: Boolean(process.env.ELEVENLABS_API_KEY),
-    model: MODEL_ID,
+    provider: useHF() ? "Hugging Face / YuE" : "ElevenLabs Music",
+    configured: useHF() || Boolean(process.env.ELEVENLABS_API_KEY),
+    model: useHF() ? "m-a-p/YuE-s1-7B-anneal-en-cot" : MODEL_ID,
     maxDurationSeconds: MAX_DURATION_SECONDS
   });
 });
@@ -103,9 +116,9 @@ app.get("/api/config", (_req, res) => {
 app.post("/api/jobs", async (req, res) => {
   const { title, description, lyrics = "", style = "Pop", voice = "female", duration = 90 } = req.body || {};
   if (!title || !description) return res.status(400).json({ error: "Le titre et la description sont obligatoires." });
-  if (!process.env.ELEVENLABS_API_KEY) {
+  if (!useHF() && !process.env.ELEVENLABS_API_KEY) {
     return res.status(503).json({
-      error: "Le moteur audio n'est pas configuré sur le serveur. Ajoute ELEVENLABS_API_KEY dans Render > Environment."
+      error: "Le moteur audio n'est pas configuré sur le serveur. Ajoute HF_TOKEN ou ELEVENLABS_API_KEY dans Render > Environment."
     });
   }
 
@@ -122,7 +135,7 @@ app.post("/api/jobs", async (req, res) => {
   jobs.set(job.id, job);
   res.status(202).json(job);
 
-  generateWithElevenLabs(job).catch(error => {
+  (useHF() ? generateWithHF(job) : generateWithElevenLabs(job)).catch(error => {
     job.status = "failed";
     job.error = error.message || "Erreur de génération audio.";
     job.currentStep = "La génération a échoué";
@@ -145,8 +158,8 @@ app.get("/health", (_req, res) => {
   res.json({
     ok: true,
     service: "musico-ia-studio",
-    musicProvider: "elevenlabs",
-    musicProviderConfigured: Boolean(process.env.ELEVENLABS_API_KEY)
+    musicProvider: useHF() ? "huggingface" : "elevenlabs",
+    musicProviderConfigured: useHF() || Boolean(process.env.ELEVENLABS_API_KEY)
   });
 });
 
