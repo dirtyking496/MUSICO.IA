@@ -177,6 +177,20 @@ app.get("/api/jobs/:id", (req, res) => {
   res.json(job);
 });
 
+let encoding=false;
+app.post("/api/encode/mp3", express.raw({type:"audio/wav",limit:"32mb"}), (req,res)=>{
+  if(encoding)return res.status(429).json({error:"Encodeur occupé."});
+  const b=req.body;
+  if(!Buffer.isBuffer(b)||b.length<44||b.toString("ascii",0,4)!=="RIFF"||b.toString("ascii",8,12)!=="WAVE")return res.status(400).json({error:"WAV invalide."});
+  encoding=true;
+  const child=require("child_process").spawn("ffmpeg",["-hide_banner","-loglevel","error","-f","wav","-i","pipe:0","-t","180","-vn","-codec:a","libmp3lame","-b:a","192k","-f","mp3","pipe:1"],{stdio:["pipe","pipe","ignore"]});
+  const parts=[];let size=0,done=false;
+  const finish=(ok)=>{if(done)return;done=true;encoding=false;clearTimeout(timeout);if(res.destroyed)return;if(ok&&size>0){res.type("audio/mpeg").send(Buffer.concat(parts));}else res.status(422).json({error:"Conversion MP3 impossible."});};
+  const timeout=setTimeout(()=>{child.kill("SIGKILL");},45000);
+  child.stdout.on("data",p=>{size+=p.length;if(size>8*1024*1024)child.kill("SIGKILL");else parts.push(p)});
+  child.stdin.on("error",()=>{});child.on("error",()=>finish(false));child.on("close",code=>finish(code===0));res.on("close",()=>{if(!done)child.kill("SIGKILL")});child.stdin.end(b);
+});
+
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
