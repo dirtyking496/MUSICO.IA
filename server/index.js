@@ -91,44 +91,14 @@ async function generateWithElevenLabs(job) {
   job.updatedAt = new Date().toISOString();
 }
 
-const useHF=()=>Boolean(process.env.HF_TOKEN);
-function generateBeat(job) {
-  const rate=22050, seconds=Math.min(180,job.duration), n=rate*seconds;
-  const buf=Buffer.alloc(44+n*2);
-  buf.write("RIFF",0);buf.writeUInt32LE(buf.length-8,4);buf.write("WAVEfmt ",8);buf.writeUInt32LE(16,16);buf.writeUInt16LE(1,20);buf.writeUInt16LE(1,22);buf.writeUInt32LE(rate,24);buf.writeUInt32LE(rate*2,28);buf.writeUInt16LE(2,32);buf.writeUInt16LE(16,34);buf.write("data",36);buf.writeUInt32LE(n*2,40);
-  const bpm=/dance|lectro/i.test(job.style)?128:/rap/i.test(job.style)?90:110, beat=60/bpm;
-  const chords=[[48,55,60,63],[44,51,56,60],[51,58,63,67],[46,53,58,62]];
-  const hz=m=>440*Math.pow(2,(m-69)/12), sin=Math.sin, tau=2*Math.PI;
-  let seed=12345; for(let i=0;i<n;i++){const t=i/rate,b=t/beat,k=Math.floor(b),p=(b-k)*beat,c=chords[Math.floor(b/4)%4],q=(b*2%1)*beat/2;seed=(Math.imul(seed,1664525)+1013904223)>>>0;const noise=seed/2147483648-1;
-  const kick=(k%2===0?0.35:0.12)*sin(tau*(48*p+2*(1-Math.exp(-p*45))))*Math.exp(-p*18);
-  const snare=(k%2?0.18:0)*noise*Math.exp(-p*24),hat=0.05*noise*Math.exp(-q*65);
-  const bass=.20*sin(tau*hz(c[0]-12)*t)*Math.exp(-p*3);
-  const pad=c.slice(1).reduce((v,m)=>v+.055*sin(tau*hz(m)*t),0);
-  const lead=.11*sin(tau*hz(c[Math.floor(b*2)%4]+12)*q)*Math.exp(-q*9);
-  const fade=Math.min(1,t*4,(seconds-t)*2);buf.writeInt16LE(Math.round(Math.max(-1,Math.min(1,(kick+snare+hat+bass+pad+lead)*fade))*30000),44+i*2);}
-  const filename=job.id+".wav";fs.writeFileSync(path.join(OUTPUT_DIR,filename),buf);
-  Object.assign(job,{status:"completed",progress:100,currentStep:"Instrumental synthétisé (sans IA)",melody:"completed",vocals:"skipped",mastering:"skipped",audioUrl:"/generated/"+filename,audioBytes:buf.length,updatedAt:new Date().toISOString()});
-}
-let active=false;
-async function generateWithHF(job) {
-  job.status="generating"; job.progress=12; job.currentStep="Génération YuE en cours"; job.melody="active"; job.vocals="active";
-  if(!job.lyrics.trim() || job.voice==="instrumental") throw new Error("YuE nécessite des paroles chantées.");
-  const {InferenceClient}=await import("@huggingface/inference");
-  const client=new InferenceClient(process.env.HF_TOKEN);
-  const audio=await client.textToSpeech({model:"m-a-p/YuE-s1-7B-anneal-en-cot",provider:"fal-ai",inputs:job.lyrics,parameters:{genres:job.style+" "+job.description+" "+job.voice+" vocals"}});
-  const bytes=Buffer.from(await audio.arrayBuffer());
-  if(bytes.length<2048) throw new Error("Fichier audio invalide.");
-  const ext=bytes.subarray(0,4).toString()==="RIFF"?".wav":".mp3";
-  const filename=job.id+ext; await fs.promises.writeFile(path.join(OUTPUT_DIR,filename),bytes);
-  Object.assign(job,{status:"completed",progress:100,currentStep:"Chanson prête",melody:"completed",vocals:"completed",mastering:"completed",audioUrl:"/generated/"+filename,audioBytes:bytes.length,updatedAt:new Date().toISOString()});
-}
 app.get("/api/config", (_req, res) => {
   res.json({
-    provider: useHF() ? "Hugging Face / YuE" : "ElevenLabs Music",
-    configured: useHF() || Boolean(process.env.ELEVENLABS_API_KEY),
-    freeInstrumental: true,
-    model: useHF() ? "m-a-p/YuE-s1-7B-anneal-en-cot" : MODEL_ID,
-    maxDurationSeconds: MAX_DURATION_SECONDS
+    provider: "ElevenLabs Music",
+    configured: Boolean(process.env.ELEVENLABS_API_KEY),
+    model: MODEL_ID,
+    maxDurationSeconds: MAX_DURATION_SECONDS,
+    yueAvailable: false,
+    yueMessage: "YuE is not deployed through Hugging Face Inference Providers for this model; it requires a dedicated GPU endpoint."
   });
 });
 
@@ -136,14 +106,13 @@ app.post("/api/jobs", async (req, res) => {
   const { title, description, lyrics = "", style = "Pop", voice = "female", duration = 90 } = req.body || {};
   if (!title || !description) return res.status(400).json({ error: "Le titre et la description sont obligatoires." });
   if (active) return res.status(429).json({error:"Une création est déjà en cours."});
-  if (voice !== "instrumental" && !useHF() && !process.env.ELEVENLABS_API_KEY) {
+  if (!process.env.ELEVENLABS_API_KEY) {
     return res.status(503).json({
-      error: "Le moteur audio n'est pas configuré sur le serveur. Ajoute HF_TOKEN ou ELEVENLABS_API_KEY dans Render > Environment."
+      error: "Le moteur ElevenLabs Music n'est pas configuré. Ajoute ELEVENLABS_API_KEY dans Render > Environment."
     });
   }
 
   if (!["female","male","duet","instrumental"].includes(voice)) return res.status(400).json({error:"Voix invalide."});
-  if(voice !== "instrumental" && useHF() && !String(lyrics).trim() && !process.env.ELEVENLABS_API_KEY) return res.status(400).json({error:"Ajoute des paroles pour YuE, ou choisis Instrumental gratuit."});
   const safeDuration = Math.min(MAX_DURATION_SECONDS, Math.max(3, Number(duration) || 90));
   const job = {
     id: crypto.randomUUID(), title: String(title).slice(0, 100),
@@ -158,7 +127,7 @@ app.post("/api/jobs", async (req, res) => {
   res.status(202).json(job);
 
   active=true;
-  Promise.resolve().then(()=>job.voice==="instrumental"?generateBeat(job):useHF() && job.lyrics.trim()?generateWithHF(job):generateWithElevenLabs(job)).catch(error => {
+  Promise.resolve().then(()=>generateWithElevenLabs(job)).catch(error => {
     job.status = "failed";
     job.error = error.message || "Erreur de génération audio.";
     job.currentStep = "La génération a échoué";
@@ -195,8 +164,9 @@ app.get("/health", (_req, res) => {
   res.json({
     ok: true,
     service: "musico-ia-studio",
-    musicProvider: useHF() ? "huggingface" : "elevenlabs",
-    musicProviderConfigured: useHF() || Boolean(process.env.ELEVENLABS_API_KEY)
+    musicProvider: "elevenlabs",
+    musicProviderConfigured: Boolean(process.env.ELEVENLABS_API_KEY),
+    yueAvailable: false
   });
 });
 
