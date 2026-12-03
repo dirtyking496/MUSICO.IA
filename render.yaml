@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: musico-ia-studio
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
