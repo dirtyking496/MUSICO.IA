@@ -32,4 +32,4 @@ $("form").addEventListener("submit",async e=>{e.preventDefault();$("submit").dis
 $("new").addEventListener("click",()=>{$("progressPanel").classList.add("hidden");$("resultPanel").classList.add("hidden");$("formPanel").classList.remove("hidden");if(timer)clearInterval(timer);timer=null});
 Promise.all([api("/health"),api("/api/config")]).then(([health,config])=>{$("formStatus").textContent=config.configured?"Moteur vocal configuré ("+config.provider+"). "+(config.provider.includes("YuE")?"Paroles obligatoires; durée indicative.":""):"Mode instrumental gratuit disponible. Pour les voix, configure un moteur musical."}).catch(()=>$("formStatus").textContent="Serveur non disponible : démarre le service Node.js.");
 history();
-</script></body></html>
+</script><script src="/sonik-pro.js" defer></script></body></html>
