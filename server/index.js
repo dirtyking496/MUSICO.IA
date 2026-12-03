@@ -1,18 +1,153 @@
-const express=require("express");
-const path=require("path");
-const crypto=require("crypto");
-const app=express();
-const PORT=process.env.PORT||3000;
-app.use(express.json({limit:"1mb"}));
-app.use(express.static(path.join(__dirname,"..","public")));
-const jobs=new Map();
-app.post("/api/jobs",(req,res)=>{
- const {title,description,lyrics="",style="Pop",voice="female",duration=90}=req.body||{};
- if(!title||!description)return res.status(400).json({error:"Le titre et la description sont obligatoires."});
- const job={id:crypto.randomUUID(),title,description,lyrics,style,voice,duration,status:"waiting_for_provider",progress:0,currentStep:"En attente du moteur de génération",melody:"pending",vocals:voice==="instrumental"?"skipped":"pending",mastering:"pending",audioUrl:null,error:null,createdAt:new Date().toISOString()};
- jobs.set(job.id,job);res.status(202).json(job);
+const express = require("express");
+const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
+
+const app = express();
+const PORT = Number(process.env.PORT || 3000);
+const OUTPUT_DIR = path.join(__dirname, "..", "public", "generated");
+fs.mkdirSync(OUTPUT_DIR, { recursive: true });
+
+app.use(express.json({ limit: "1mb" }));
+app.use(express.static(path.join(__dirname, "..", "public")));
+
+const jobs = new Map();
+const MAX_DURATION_SECONDS = 600;
+const MODEL_ID = process.env.ELEVENLABS_MUSIC_MODEL || "music_v2_5";
+
+function buildPrompt(job) {
+  const voice = {
+    female: "female lead vocals",
+    male: "male lead vocals",
+    duet: "male and female duet vocals",
+    instrumental: "instrumental only, no vocals"
+  }[job.voice] || "lead vocals";
+  const parts = [
+    "Create a fully produced, original song.",
+    "Title: " + job.title,
+    "Genre and style: " + job.style + ".",
+    "Creative direction: " + job.description,
+    "Vocal direction: " + voice + ".",
+    "Target duration: about " + job.duration + " seconds.",
+    "Production: polished studio recording, balanced mix, clear arrangement, finished mastering."
+  ];
+  if (job.lyrics.trim()) parts.push("Use these exact user-provided lyrics as the song lyrics:\n" + job.lyrics.trim());
+  else if (job.voice !== "instrumental") parts.push("Write original lyrics that fit the title and creative direction. Use a clear verse and memorable chorus.");
+  return parts.join("\n\n").slice(0, 4000);
+}
+
+async function generateWithElevenLabs(job) {
+  const apiKey = process.env.ELEVENLABS_API_KEY;
+  if (!apiKey) {
+    const error = new Error("Moteur non configuré : ajoute ELEVENLABS_API_KEY dans les variables d'environnement Render.");
+    error.statusCode = 503;
+    throw error;
+  }
+
+  job.status = "generating";
+  job.progress = 12;
+  job.currentStep = "Composition, interprétation et production en cours";
+  job.melody = "active";
+  job.vocals = job.voice === "instrumental" ? "skipped" : "active";
+  job.mastering = "pending";
+  job.updatedAt = new Date().toISOString();
+
+  const body = {
+    prompt: buildPrompt(job),
+    model_id: MODEL_ID,
+    music_length_ms: Math.min(MAX_DURATION_SECONDS, Math.max(3, Number(job.duration) || 90)) * 1000,
+    force_instrumental: job.voice === "instrumental"
+  };
+
+  const response = await fetch("https://api.elevenlabs.io/v1/music?output_format=mp3_48000_192", {
+    method: "POST",
+    headers: { "xi-api-key": apiKey, "Content-Type": "application/json", "Accept": "audio/mpeg" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(12 * 60 * 1000)
+  });
+
+  if (!response.ok) {
+    const details = (await response.text()).slice(0, 1200);
+    const err = new Error("Le fournisseur musical a refusé la demande (" + response.status + "). " + details);
+    err.statusCode = response.status === 401 || response.status === 403 ? 502 : 502;
+    throw err;
+  }
+
+  const audio = Buffer.from(await response.arrayBuffer());
+  if (audio.length < 2048) throw new Error("Le fournisseur a retourné un fichier audio vide ou invalide.");
+
+  const filename = job.id + ".mp3";
+  const filepath = path.join(OUTPUT_DIR, filename);
+  await fs.promises.writeFile(filepath, audio);
+
+  job.status = "completed";
+  job.progress = 100;
+  job.currentStep = "Chanson générée et fichier MP3 prêt";
+  job.melody = "completed";
+  job.vocals = job.voice === "instrumental" ? "skipped" : "completed";
+  job.mastering = "completed";
+  job.audioUrl = "/generated/" + filename;
+  job.audioBytes = audio.length;
+  job.updatedAt = new Date().toISOString();
+}
+
+app.get("/api/config", (_req, res) => {
+  res.json({
+    provider: "ElevenLabs Music",
+    configured: Boolean(process.env.ELEVENLABS_API_KEY),
+    model: MODEL_ID,
+    maxDurationSeconds: MAX_DURATION_SECONDS
+  });
 });
-app.get("/api/jobs",(_req,res)=>res.json([...jobs.values()].sort((a,b)=>b.createdAt.localeCompare(a.createdAt))));
-app.get("/api/jobs/:id",(req,res)=>{const job=jobs.get(req.params.id);if(!job)return res.status(404).json({error:"Création introuvable."});res.json(job)});
-app.get("/health",(_req,res)=>res.json({ok:true,service:"musico-ia-studio"}));
-app.listen(PORT,()=>console.log("MUSICO.IA prêt sur le port "+PORT));
+
+app.post("/api/jobs", async (req, res) => {
+  const { title, description, lyrics = "", style = "Pop", voice = "female", duration = 90 } = req.body || {};
+  if (!title || !description) return res.status(400).json({ error: "Le titre et la description sont obligatoires." });
+  if (!process.env.ELEVENLABS_API_KEY) {
+    return res.status(503).json({
+      error: "Le moteur audio n'est pas configuré sur le serveur. Ajoute ELEVENLABS_API_KEY dans Render > Environment."
+    });
+  }
+
+  const safeDuration = Math.min(MAX_DURATION_SECONDS, Math.max(3, Number(duration) || 90));
+  const job = {
+    id: crypto.randomUUID(), title: String(title).slice(0, 100),
+    description: String(description).slice(0, 2000), lyrics: String(lyrics).slice(0, 8000),
+    style: String(style).slice(0, 100), voice, duration: safeDuration,
+    status: "queued", progress: 0, currentStep: "Demande acceptée par le serveur",
+    melody: "pending", vocals: voice === "instrumental" ? "skipped" : "pending",
+    mastering: "pending", audioUrl: null, error: null,
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+  };
+  jobs.set(job.id, job);
+  res.status(202).json(job);
+
+  generateWithElevenLabs(job).catch(error => {
+    job.status = "failed";
+    job.error = error.message || "Erreur de génération audio.";
+    job.currentStep = "La génération a échoué";
+    job.updatedAt = new Date().toISOString();
+    console.error("[music-generation]", job.id, error);
+  });
+});
+
+app.get("/api/jobs", (_req, res) => {
+  res.json([...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+});
+
+app.get("/api/jobs/:id", (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: "Création introuvable." });
+  res.json(job);
+});
+
+app.get("/health", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "musico-ia-studio",
+    musicProvider: "elevenlabs",
+    musicProviderConfigured: Boolean(process.env.ELEVENLABS_API_KEY)
+  });
+});
+
+app.listen(PORT, () => console.log("MUSICO.IA prêt sur le port " + PORT));
