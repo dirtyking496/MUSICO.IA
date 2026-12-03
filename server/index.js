@@ -30,7 +30,9 @@ function buildPrompt(job) {
     "Creative direction: " + job.description,
     "Vocal direction: " + voice + ".",
     "Target duration: about " + job.duration + " seconds.",
-    "Production: polished studio recording, balanced mix, clear arrangement, finished mastering."
+    "Production: polished studio recording, balanced mix, clear arrangement, finished mastering.",
+    "DJ production mode: " + ({autotune:"strong modern Auto-Tune pitch correction, melodic rap vocal, tuned harmonies and tasteful ad-libs",hard:"extreme robotic hard-tuned vocal, tight pitch quantization, chopped ad-libs and futuristic vocal effects",smooth:"subtle smooth Auto-Tune, warm melodic vocal and natural transitions",clean:"natural untreated vocal, no pitch correction"}[job.djMode] || "strong modern Auto-Tune pitch correction") + ".",
+    "Beat direction: " + (job.beatMood || "Dark mélodique") + " type beat at " + (job.bpm || 140) + " BPM, in " + (job.musicalKey || "an appropriate key") + ". Build a clear intro, hard-hitting drums, 808 bass, melodic hook, space for vocals, transitions, DJ drops and a polished loud mix."
   ];
   if (job.lyrics.trim()) parts.push("Use these exact user-provided lyrics as the song lyrics:\n" + job.lyrics.trim());
   else if (job.voice !== "instrumental") parts.push("Write original lyrics that fit the title and creative direction. Use a clear verse and memorable chorus.");
@@ -104,7 +106,7 @@ app.get("/api/config", (_req, res) => {
 });
 
 app.post("/api/jobs", async (req, res) => {
-  const { title, description, lyrics = "", style = "Pop", voice = "female", duration = 90 } = req.body || {};
+  const { title, description, lyrics = "", style = "Pop", voice = "female", djMode = "autotune", bpm = 140, musicalKey = "Auto", beatMood = "Dark mélodique", duration = 90 } = req.body || {};
   if (!title || !description) return res.status(400).json({ error: "Le titre et la description sont obligatoires." });
   if (active) return res.status(429).json({error:"Une création est déjà en cours."});
   if (!process.env.ELEVENLABS_API_KEY) {
@@ -118,7 +120,7 @@ app.post("/api/jobs", async (req, res) => {
   const job = {
     id: crypto.randomUUID(), title: String(title).slice(0, 100),
     description: String(description).slice(0, 2000), lyrics: String(lyrics).slice(0, 8000),
-    style: String(style).slice(0, 100), voice, duration: safeDuration,
+    style: String(style).slice(0, 100), voice, djMode: ["autotune","hard","smooth","clean"].includes(djMode) ? djMode : "autotune", bpm: Math.min(180, Math.max(60, Number(bpm) || 140)), musicalKey: String(musicalKey).slice(0, 30), beatMood: String(beatMood).slice(0, 80), duration: safeDuration,
     status: "queued", progress: 0, currentStep: "Demande acceptée par le serveur",
     melody: "pending", vocals: voice === "instrumental" ? "skipped" : "pending",
     mastering: "pending", audioUrl: null, error: null,
