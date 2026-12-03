@@ -1,7 +1,12 @@
 {
-  "name":"musico-ia-studio",
-  "version":"1.0.0",
-  "private":true,
-  "scripts":{"start":"node server/index.js"},
-  "dependencies":{"express":"^4.21.2"}
+  "name": "musico-ia-studio",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "@huggingface/inference": "4.13.33"
+  }
 }
